@@ -41,7 +41,7 @@ def add_exclusions(where, params, watched_ids=None, excluded_ids=None):
     return " AND ".join(f"({clause})" for clause in clauses), query_params
 
 
-def build_selection_query(where, sort_by, num_picks):
+def build_selection_query(where, sort_by):
     """Draw a random batch from the filtered pool and optionally sort that batch."""
     order_clause = SORT_OPTIONS[sort_by]
 
