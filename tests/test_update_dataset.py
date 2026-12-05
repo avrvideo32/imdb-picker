@@ -14,12 +14,11 @@ def write_gzip(path, content):
 
 
 class DatasetUpdateTests(unittest.TestCase):
-    def test_original_title_region_and_language_are_joined_once_per_title(self):
+    def test_basics_and_ratings_are_joined_without_aka_metadata(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             directory = Path(temp_dir)
             basics = directory / "title.basics.tsv.gz"
             ratings = directory / "title.ratings.tsv.gz"
-            akas = directory / "title.akas.tsv.gz"
             parquet = directory / "imdb_cache.parquet"
 
             write_gzip(
@@ -36,37 +35,37 @@ class DatasetUpdateTests(unittest.TestCase):
                 "tconst\taverageRating\tnumVotes\n"
                 "tt0000001\t8.2\t1200\n",
             )
-            write_gzip(
-                akas,
-                "titleId\tordering\ttitle\tregion\tlanguage\ttypes\t"
-                "attributes\tisOriginalTitle\n"
-                "tt0000001\t1\tExample One\tUS\ten\toriginal\t\\N\t1\n"
-                "tt0000001\t2\tExample One\tGB\ten\timdbDisplay\t\\N\t0\n"
-                "tt0000002\t1\tExample Two\tFR\tfr\toriginal\t\\N\t1\n",
-            )
 
-            create_dataset(basics, ratings, akas, parquet)
+            create_dataset(basics, ratings, parquet)
 
             con = duckdb.connect()
             try:
                 rows = con.execute(
                     """
-                    SELECT tconst, originalTitleRegion, originalTitleLanguage
+                    SELECT tconst, primaryTitle, averageRating, numVotes
                     FROM read_parquet(?)
                     ORDER BY tconst
                     """,
                     [str(parquet)],
                 ).fetchall()
+                columns = {
+                    row[0] for row in con.execute(
+                        "DESCRIBE SELECT * FROM read_parquet(?)",
+                        [str(parquet)],
+                    ).fetchall()
+                }
             finally:
                 con.close()
 
             self.assertEqual(
                 rows,
                 [
-                    ("tt0000001", "US", "en"),
-                    ("tt0000002", "FR", "fr"),
+                    ("tt0000001", "Example One", "8.2", "1200"),
+                    ("tt0000002", "Example Two", r"\\N", r"\\N"),
                 ],
             )
+            self.assertNotIn("originalTitleRegion", columns)
+            self.assertNotIn("originalTitleLanguage", columns)
 
 
 if __name__ == "__main__":
