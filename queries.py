@@ -28,7 +28,7 @@ SORT_OPTIONS = {
 
 # These dimensions are intentionally weighted rather than combined into one
 # giant Cartesian group. It lets a title contribute to several genres while
-# still balancing years, rating, popularity and available origin metadata.
+# still balancing decade, rating, popularity and genre coverage.
 DIVERSITY_WEIGHTS = {
     "popularity": 1.0,
     "rating": 1.0,
