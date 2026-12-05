@@ -64,7 +64,7 @@ st.markdown(
         margin-bottom: 0.25rem;
     }
 
-    .imdb-result-meta, .imdb-result-origin {
+    .imdb-result-meta, .imdb-result-note {
         color: var(--text-color);
         opacity: 0.75;
         font-size: 0.875rem;
@@ -147,30 +147,23 @@ def get_connection():
     try:
         safe_url = DATASET_URL.replace("'", "''")
         parquet_source = f"read_parquet('{safe_url}')"
-        schema = con.execute(
-            f"DESCRIBE SELECT * FROM {parquet_source}"
-        ).fetchall()
-        existing_columns = {row[0] for row in schema}
-
-        # Keep older cached datasets usable until the next dataset refresh
-        # publishes the optional original-title region/language columns.
-        optional_columns = []
-        for column in ("originalTitleRegion", "originalTitleLanguage"):
-            if column not in existing_columns:
-                optional_columns.append(f"NULL::VARCHAR AS {column}")
-
-        additions = (
-            ", " + ", ".join(optional_columns)
-            if optional_columns else ""
-        )
         con.execute(
-            f"CREATE VIEW movie_view AS "
-            f"SELECT *{additions} FROM {parquet_source}"
+            f"CREATE VIEW movie_view AS SELECT * FROM {parquet_source}"
         )
     except Exception as exc:
         con.close()
         raise RuntimeError(f"Could not load the IMDb dataset: {exc}") from exc
     return con
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_eligible_count(where, params):
+    """Cache repeated counts for identical filters; keep each pick sample fresh."""
+    con = get_connection()
+    return con.execute(
+        f"SELECT COUNT(*) FROM movie_view WHERE {where}",
+        list(params),
+    ).fetchone()[0]
 
 
 def get_filters():
@@ -319,17 +312,16 @@ generation_mode = st.radio(
     horizontal=True,
     key="generation_mode",
     help=(
-        "Discovery samples evenly across four popularity quartiles, from less "
-        "widely rated titles to the most popular. Your filters still apply."
+        "Discovery samples candidates, then balances popularity, rating, "
+        "release decade and genre. Your filters still apply."
     ),
 )
 discovery_strength = 80
 if generation_mode == "Discovery":
     st.caption(
-        "Discovery balances popularity, rating, decade, genre and—when available—"
-        "IMDb title AKA region and language clues. These describe title variants, "
-        "not necessarily the film's production country. It samples a bounded random "
-        "candidate pool, then chooses titles that fill underrepresented categories."
+        "Discovery draws a random candidate sample, then balances four dimensions: "
+        "popularity, rating, release decade and genre. It aims to broaden the mix "
+        "within your filters; it does not rank or cover the entire eligible database."
     )
     discovery_strength = st.slider(
         "Diversity strength",
@@ -381,30 +373,14 @@ if generate_btn:
     try:
         with st.spinner("Querying database..."):
             con = get_connection()
-            total, region_count, language_count = con.execute(
-                f"""
-                SELECT
-                    COUNT(*),
-                    COUNT(*) FILTER (
-                        WHERE originalTitleRegion IS NOT NULL
-                          AND originalTitleRegion <> '\\N'
-                    ),
-                    COUNT(*) FILTER (
-                        WHERE originalTitleLanguage IS NOT NULL
-                          AND originalTitleLanguage <> '\\N'
-                    )
-                FROM movie_view
-                WHERE {where}
-                """,
-                query_params,
-            ).fetchone()
+            total = get_eligible_count(where, tuple(query_params))
 
             if total:
                 sql = build_selection_query(
                     where, sort_by, num_picks, generation_mode
                 )
                 if generation_mode == "Discovery":
-                    candidate_limit = min(20000, max(4000, num_picks * 150))
+                    candidate_limit = min(20000, max(1000, num_picks * 100))
                     candidate_df = con.execute(
                         sql, [*query_params, candidate_limit]
                     ).fetchdf()
@@ -512,32 +488,13 @@ if results:
         safe_tconst = html.escape(tconst)
         url = f"https://www.imdb.com/title/{safe_tconst}/"
 
-        origin_details = []
-        origin_region = str(row.get("originalTitleRegion") or "").strip()
-        origin_language = str(row.get("originalTitleLanguage") or "").strip()
-        missing_origin_values = {"", r"\N", "Unknown", "nan", "None"}
-        if origin_region not in missing_origin_values:
-            origin_details.append(f"Region: {origin_region}")
-        if origin_language not in missing_origin_values:
-            origin_details.append(f"Language: {origin_language}")
-
         card_col, action_col = st.columns([5, 1])
         with card_col:
             # One real anchor wraps the entire card, so every point on it
             # navigates normally. Action buttons remain in the separate column.
-            origin_html = ""
-            if origin_details:
-                origin_text = " · ".join(
-                    detail.replace("Original-title ", "")
-                    for detail in origin_details
-                )
-                origin_html = (
-                    f'<div class="imdb-result-origin">{html.escape(origin_text)}</div>'
-                )
-
             discovery_reason = str(row.get("_discovery_reason") or "").strip()
             reason_html = (
-                f'<div class="imdb-result-origin">Batch contribution: '
+                f'<div class="imdb-result-note">Why this pick: '
                 f'{html.escape(discovery_reason)}</div>'
                 if discovery_reason else ""
             )
@@ -552,7 +509,6 @@ if results:
                         {year} · {title_type} · {html.escape(runtime)}
                     </div>
                     <div>{genres.replace(" • ", " · ")}</div>
-                    {origin_html}
                     {reason_html}
                     <div class="imdb-result-rating">
                         ⭐ <strong>{html.escape(str(rating))}</strong> ·
