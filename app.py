@@ -350,7 +350,7 @@ if generate_btn:
             total = get_eligible_count(where, tuple(query_params))
 
             if total:
-                sql = build_selection_query(where, sort_by, num_picks)
+                sql = build_selection_query(where, sort_by)
                 df = con.execute(
                     sql, [*query_params, num_picks]
                 ).fetchdf()
