@@ -61,7 +61,7 @@ class DatasetUpdateTests(unittest.TestCase):
                 rows,
                 [
                     ("tt0000001", "Example One", "8.2", "1200"),
-                    ("tt0000002", "Example Two", r"\\N", r"\\N"),
+                    ("tt0000002", "Example Two", r"\N", r"\N"),
                 ],
             )
             self.assertNotIn("originalTitleRegion", columns)
