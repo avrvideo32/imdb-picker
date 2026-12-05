@@ -11,7 +11,7 @@ RESULT_COLUMNS = """
     titleType,
     NULLIF(runtimeMinutes, '\\N') AS runtimeMinutes,
     averageRating,
-    numVotes,
+    numVotes
 """
 
 SORT_OPTIONS = {
