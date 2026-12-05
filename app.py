@@ -15,8 +15,6 @@ from queries import (
     SORT_OPTIONS,
     add_exclusions,
     build_selection_query,
-    select_diverse_picks,
-    sort_picks,
 )
 from watched import parse_watched_csv
 from utils import (
@@ -64,7 +62,7 @@ st.markdown(
         margin-bottom: 0.25rem;
     }
 
-    .imdb-result-meta, .imdb-result-note {
+    .imdb-result-meta {
         color: var(--text-color);
         opacity: 0.75;
         font-size: 0.875rem;
@@ -306,34 +304,10 @@ with st.sidebar:
 st.title("🎲 IMDb Picker")
 st.caption("Filter the IMDb dataset, then get a random selection from the matches.")
 
-generation_mode = st.radio(
-    "How should picks be selected?",
-    ["Standard Random", "Discovery"],
-    horizontal=True,
-    key="generation_mode",
-    help=(
-        "Discovery samples candidates, then balances popularity, rating, "
-        "release decade and genre. Your filters still apply."
-    ),
+st.caption(
+    "Each generation draws a fresh random batch from your filtered titles. "
+    "Sorting changes the order of that batch, not which titles qualify."
 )
-discovery_strength = 80
-if generation_mode == "Discovery":
-    st.caption(
-        "Discovery draws a random candidate sample, then balances four dimensions: "
-        "popularity, rating, release decade and genre. It aims to broaden the mix "
-        "within your filters; it does not rank or cover the entire eligible database."
-    )
-    discovery_strength = st.slider(
-        "Diversity strength",
-        min_value=0,
-        max_value=100,
-        value=80,
-        step=5,
-        help=(
-            "0 = random selection from the candidate pool. 100 = strongly favors "
-            "categories not yet represented in this batch."
-        ),
-    )
 
 col1, col2 = st.columns(2)
 with col1:
@@ -376,25 +350,10 @@ if generate_btn:
             total = get_eligible_count(where, tuple(query_params))
 
             if total:
-                sql = build_selection_query(
-                    where, sort_by, num_picks, generation_mode
-                )
-                if generation_mode == "Discovery":
-                    candidate_limit = min(10000, max(1000, num_picks * 100))
-                    candidate_df = con.execute(
-                        sql, [*query_params, candidate_limit]
-                    ).fetchdf()
-                    selected = select_diverse_picks(
-                        candidate_df.to_dict("records"),
-                        num_picks,
-                        discovery_strength,
-                    )
-                    selected = sort_picks(selected, sort_by)
-                    df = pd.DataFrame(selected)
-                else:
-                    df = con.execute(
-                        sql, [*query_params, num_picks]
-                    ).fetchdf()
+                sql = build_selection_query(where, sort_by)
+                df = con.execute(
+                    sql, [*query_params, num_picks]
+                ).fetchdf()
             else:
                 df = None
 
@@ -492,12 +451,6 @@ if results:
         with card_col:
             # One real anchor wraps the entire card, so every point on it
             # navigates normally. Action buttons remain in the separate column.
-            discovery_reason = str(row.get("_discovery_reason") or "").strip()
-            reason_html = (
-                f'<div class="imdb-result-note">Why this pick: '
-                f'{html.escape(discovery_reason)}</div>'
-                if discovery_reason else ""
-            )
 
             card_html = textwrap.dedent(
                 f"""
@@ -509,7 +462,6 @@ if results:
                         {year} · {title_type} · {html.escape(runtime)}
                     </div>
                     <div>{genres.replace(" • ", " · ")}</div>
-                    {reason_html}
                     <div class="imdb-result-rating">
                         ⭐ <strong>{html.escape(str(rating))}</strong> ·
                         {html.escape(str(votes))} votes · IMDb ↗
