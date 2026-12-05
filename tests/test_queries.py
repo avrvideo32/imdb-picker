@@ -45,14 +45,16 @@ class QueryTests(unittest.TestCase):
     def tearDown(self):
         self.con.close()
 
-    def test_discovery_query_computes_popularity_and_rating_quartiles(self):
+    def test_discovery_query_samples_then_computes_quartiles(self):
         sql = build_selection_query(
             "1=1", "Votes (Most Popular)", 8, "Discovery"
         )
         rows = self.con.execute(sql, [8]).fetchall()
 
         self.assertEqual(len(rows), 8)
-        # The final two columns are the independently calculated quartiles.
+        # Quartiles are calculated on the bounded random sample, not the full pool.
+        self.assertLess(sql.index('ORDER BY random()'), sql.index('NTILE(4)'))
+        self.assertNotIn('originalTitleRegion', sql)
         self.assertEqual({row[-2] for row in rows}, {1, 2, 3, 4})
         self.assertEqual({row[-1] for row in rows}, {1, 2, 3, 4})
 
@@ -93,10 +95,8 @@ class QueryTests(unittest.TestCase):
             range(1, 5),
             (1980, 2000),
             ("Drama", "Comedy"),
-            ("US", "FR"),
-            ("en", "fr"),
         )
-        for popularity, rating, year, genre, region, language in combinations:
+        for popularity, rating, year, genre in combinations:
             index += 1
             candidates.append(
                 {
@@ -108,8 +108,6 @@ class QueryTests(unittest.TestCase):
                     "averageRating": str(5 + rating),
                     "popularity_band": popularity,
                     "rating_band": rating,
-                    "originalTitleRegion": region,
-                    "originalTitleLanguage": language,
                 }
             )
 
@@ -128,12 +126,6 @@ class QueryTests(unittest.TestCase):
         )
         self.assertEqual(
             {pick["genres"] for pick in picks}, {"Drama", "Comedy"}
-        )
-        self.assertEqual(
-            {pick["originalTitleRegion"] for pick in picks}, {"US", "FR"}
-        )
-        self.assertEqual(
-            {pick["originalTitleLanguage"] for pick in picks}, {"en", "fr"}
         )
 
     def test_sorting_applies_after_diverse_selection(self):
