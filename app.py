@@ -380,7 +380,7 @@ if generate_btn:
                     where, sort_by, num_picks, generation_mode
                 )
                 if generation_mode == "Discovery":
-                    candidate_limit = min(20000, max(1000, num_picks * 100))
+                    candidate_limit = min(10000, max(1000, num_picks * 100))
                     candidate_df = con.execute(
                         sql, [*query_params, candidate_limit]
                     ).fetchdf()
