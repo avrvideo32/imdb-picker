@@ -7,7 +7,6 @@ A Streamlit app for exploring IMDb titles with configurable filters and controll
 - Filter by title type, genre, decade, exact year, IMDb rating, vote count, runtime and title text.
 - Choose whether multiple included genres mean **Any** (OR) or **All** (AND).
 - Use **Standard Random** to draw a random batch from the filtered pool.
-- Use **Discovery** to build a more varied batch across popularity, rating, release decade and genre.
 - Sort the generated batch by rating, votes, year, runtime or title.
 - Import an IMDb watched-list CSV and exclude those titles.
 - Replace one pick without regenerating the rest of the batch.
@@ -30,20 +29,9 @@ Export a list from IMDb as CSV and upload it in the sidebar under **Watched titl
 
 Only title IDs are imported. The CSV is transmitted to the Streamlit app server so the IDs can be parsed; the application code does not write the original CSV to disk or forward it to IMDb, Trakt or another third party. Only upload lists to an app instance you trust or control. Watched IDs marked manually during the current app session can be downloaded as a CSV and imported again later.
 
-## How Discovery works
+## How picks are selected
 
-Discovery first applies all active filters, including watched-title exclusions. It then draws a bounded random candidate sample: at least 1,000 titles and at most 10,000, scaled to the requested batch size. Popularity and rating quartiles are calculated over this candidate sample, not the entire eligible database. A greedy selector then chooses titles that help fill underrepresented categories across four dimensions:
-
-- IMDb vote-count quartile, from fewer votes to more votes.
-- IMDb rating quartile, from lower to higher ratings.
-- Release decade.
-- IMDb genre tags. A title with multiple genres can help represent more than one genre.
-
-The **Diversity strength** slider controls the trade-off. At 0, picks are random from the candidate sample. At 100, the selector prioritizes categories not yet well represented in the current batch. Intermediate values mix both approaches. Discovery is intentionally a varied sampler, not a way to find the globally highest-rated titles or guarantee coverage of every category in the full database. A new generation draws a fresh candidate sample.
-
-The sort dropdown is applied after the batch is selected. It changes the order, not the selection criteria.
-
-Country and language labels are not shown or used for Discovery. IMDb's `title.akas` file describes alternate title records; its region and language fields are not dependable labels for a title's production country or original language. The dataset updater therefore no longer downloads that large file.
+The app applies your active filters, including watched-title exclusions, then draws a fresh random batch from the eligible titles. The sort option is applied only to that batch; for example, **Rating (High to Low)** sorts the randomly selected titles by rating, but does not search the entire database for the highest-rated titles.
 
 ## Refresh the IMDb dataset
 
