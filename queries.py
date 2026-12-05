@@ -1,3 +1,4 @@
+import heapq
 import random
 from collections import Counter, defaultdict
 
@@ -10,9 +11,7 @@ RESULT_COLUMNS = """
     titleType,
     NULLIF(runtimeMinutes, '\\N') AS runtimeMinutes,
     averageRating,
-    numVotes,
-    originalTitleRegion,
-    originalTitleLanguage
+    numVotes
 """
 
 SORT_OPTIONS = {
@@ -29,14 +28,12 @@ SORT_OPTIONS = {
 
 # These dimensions are intentionally weighted rather than combined into one
 # giant Cartesian group. It lets a title contribute to several genres while
-# still balancing years, rating, popularity and available origin metadata.
+# still balancing decade, rating, popularity and genre coverage.
 DIVERSITY_WEIGHTS = {
     "popularity": 1.0,
     "rating": 1.0,
     "decade": 1.2,
     "genre": 1.5,
-    "region": 1.0,
-    "language": 0.8,
 }
 
 
@@ -64,25 +61,26 @@ def build_selection_query(where, sort_by, num_picks, generation_mode):
     order_clause = SORT_OPTIONS[sort_by]
 
     if generation_mode == "Discovery":
-        # Calculate quantile labels over the complete filtered pool before
-        # drawing a bounded random candidate pool for the diversity selector.
+        # Randomize the filtered pool first, then calculate quartiles only over
+        # the bounded candidate sample. Windowing the full IMDb dataset made
+        # Discovery needlessly expensive.
         return f"""
-            WITH eligible AS (
-                SELECT
-                    {RESULT_COLUMNS},
-                    NTILE(4) OVER (
-                        ORDER BY TRY_CAST(numVotes AS BIGINT) ASC NULLS FIRST
-                    ) AS popularity_band,
-                    NTILE(4) OVER (
-                        ORDER BY TRY_CAST(averageRating AS DOUBLE) ASC NULLS LAST
-                    ) AS rating_band
+            WITH random_candidates AS (
+                SELECT {RESULT_COLUMNS}
                 FROM movie_view
                 WHERE {where}
+                ORDER BY random()
+                LIMIT ?
             )
-            SELECT *
-            FROM eligible
-            ORDER BY random()
-            LIMIT ?
+            SELECT
+                *,
+                NTILE(4) OVER (
+                    ORDER BY TRY_CAST(numVotes AS BIGINT) ASC NULLS FIRST
+                ) AS popularity_band,
+                NTILE(4) OVER (
+                    ORDER BY TRY_CAST(averageRating AS DOUBLE) ASC NULLS LAST
+                ) AS rating_band
+            FROM random_candidates
         """
 
     if sort_by == "Keep them Random":
@@ -152,8 +150,6 @@ def _row_features(row):
         "rating": (rating,),
         "decade": (decade,),
         "genre": genres,
-        "region": (_clean_category(row.get("originalTitleRegion")).upper(),),
-        "language": (_clean_category(row.get("originalTitleLanguage")).lower(),),
     }
 
 
@@ -161,16 +157,19 @@ def select_diverse_picks(candidates, num_picks, diversity_strength=80):
     """
     Greedily choose titles that cover underrepresented categories.
 
-    Each selected title updates popularity, rating, decade, genre, original
-    title region and IMDb AKA language counts. Genre contributes all
-    IMDb genre tags but only its least-represented tag determines the score.
+    A min-heap with lazy score updates avoids rescoring every remaining title
+    after every pick. Category counts only increase, so a candidate's balance
+    cost can never decrease; stale heap scores are therefore safe lower bounds.
     """
     remaining = [dict(row) for row in candidates]
     if not remaining or num_picks <= 0:
         return []
 
     strength = max(0.0, min(100.0, float(diversity_strength))) / 100.0
-    feature_map = {id(row): _row_features(row) for row in remaining}
+    feature_map = {
+        index: _row_features(row) for index, row in enumerate(remaining)
+    }
+    random_priority = [random.random() for _ in remaining]
     selected = []
     counts = defaultdict(Counter)
     total_weight = sum(DIVERSITY_WEIGHTS.values())
@@ -188,35 +187,42 @@ def select_diverse_picks(candidates, num_picks, diversity_strength=80):
         "rating": "rating band",
         "decade": "decade",
         "genre": "genre",
-        "region": "AKA region clue",
-        "language": "AKA language clue",
     }
 
-    while remaining and len(selected) < num_picks:
-        best_index = None
-        best_score = None
+    def balance_cost(features):
+        weighted_cost = 0.0
+        for dimension, weight in DIVERSITY_WEIGHTS.items():
+            categories = features[dimension]
+            weighted_cost += weight * min(
+                counts[dimension][category] for category in categories
+            )
+        return weighted_cost / total_weight
 
-        for index, row in enumerate(remaining):
-            features = feature_map[id(row)]
-            balance_cost = 0.0
+    # Random priority provides reproducible ordering within equal diversity
+    # scores and controls the amount of randomness when strength is below 100.
+    heap = []
+    for index, features in feature_map.items():
+        score = (
+            strength * balance_cost(features)
+            + (1.0 - strength) * random_priority[index]
+        )
+        heapq.heappush(heap, (score, random_priority[index], index))
 
-            for dimension, weight in DIVERSITY_WEIGHTS.items():
-                categories = features[dimension]
-                # For multi-genre titles, score against the least represented
-                # genre so a title can help fill a gap in the current batch.
-                category_cost = min(counts[dimension][category] for category in categories)
-                balance_cost += weight * category_cost
+    while heap and len(selected) < num_picks:
+        cached_score, tie_breaker, index = heapq.heappop(heap)
+        features = feature_map[index]
+        current_score = (
+            strength * balance_cost(features)
+            + (1.0 - strength) * random_priority[index]
+        )
 
-            balance_cost /= total_weight
-            score = strength * balance_cost + (1.0 - strength) * random.random()
+        # Counts only rise. Refresh candidates whose old score is now stale;
+        # the first unchanged minimum is the true best current candidate.
+        if current_score > cached_score + 1e-12:
+            heapq.heappush(heap, (current_score, tie_breaker, index))
+            continue
 
-            if best_score is None or score < best_score:
-                best_score = score
-                best_index = index
-
-        chosen = remaining.pop(best_index)
-        chosen_features = feature_map[id(chosen)]
-
+        chosen = remaining[index]
         if strength <= 0:
             chosen["_discovery_reason"] = "Random pick from the candidate pool."
         elif not selected:
@@ -228,12 +234,13 @@ def select_diverse_picks(candidates, num_picks, diversity_strength=80):
             for dimension, weight in DIVERSITY_WEIGHTS.items():
                 categories = [
                     category
-                    for category in chosen_features[dimension]
+                    for category in features[dimension]
                     if category != "Unknown"
                 ]
                 known_categories = available_categories[dimension]
                 if not categories or not known_categories:
                     continue
+
                 category_count = min(
                     counts[dimension][category] for category in categories
                 )
@@ -245,29 +252,26 @@ def select_diverse_picks(candidates, num_picks, diversity_strength=80):
                     contributions.append((weight, reason_labels[dimension]))
 
             contributions.sort(reverse=True)
-            if contributions:
-                labels = [label for _, label in contributions[:2]]
-                if len(labels) == 1:
-                    chosen["_discovery_reason"] = (
-                        f"Adds an underrepresented {labels[0]} to this batch."
-                    )
-                else:
-                    chosen["_discovery_reason"] = (
-                        f"Adds underrepresented {labels[0]} and {labels[1]} categories to this batch."
-                    )
+            labels = [label for _, label in contributions[:2]]
+            if len(labels) == 1:
+                chosen["_discovery_reason"] = (
+                    f"Adds an underrepresented {labels[0]} to this batch."
+                )
+            elif labels:
+                chosen["_discovery_reason"] = (
+                    f"Adds underrepresented {labels[0]} and {labels[1]} categories to this batch."
+                )
             else:
                 chosen["_discovery_reason"] = (
                     "Helps balance the mix of titles in this batch."
                 )
 
         selected.append(chosen)
-
-        for dimension, categories in chosen_features.items():
+        for dimension, categories in features.items():
             for category in categories:
                 counts[dimension][category] += 1
 
     return selected
-
 
 def sort_picks(rows, sort_by):
     """Apply the UI sort option to an already selected Discovery batch."""

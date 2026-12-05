@@ -8,7 +8,6 @@ import duckdb
 
 BASICS_URL = "https://datasets.imdbws.com/title.basics.tsv.gz"
 RATINGS_URL = "https://datasets.imdbws.com/title.ratings.tsv.gz"
-AKAS_URL = "https://datasets.imdbws.com/title.akas.tsv.gz"
 
 
 def build_session():
@@ -49,36 +48,17 @@ def download_file(session, url, destination):
     print(f"Downloaded {total_bytes:,} bytes.")
 
 
-def create_dataset(basics_file, ratings_file, akas_file, parquet_file):
-    print("Processing IMDb data and building original-title region/language metadata...")
+def create_dataset(basics_file, ratings_file, parquet_file):
+    print("Processing IMDb basics and ratings data...")
     con = duckdb.connect()
     try:
         basics_path = str(basics_file).replace("\\", "/").replace("'", "''")
         ratings_path = str(ratings_file).replace("\\", "/").replace("'", "''")
-        akas_path = str(akas_file).replace("\\", "/").replace("'", "''")
         parquet_path = str(parquet_file).replace("\\", "/").replace("'", "''")
 
         con.execute(
             f"""
             COPY (
-                WITH aka_metadata AS (
-                    SELECT
-                        titleId,
-                        arg_min(
-                            NULLIF(region, '\\N'),
-                            TRY_CAST(ordering AS INTEGER)
-                        ) FILTER (
-                            WHERE region IS NOT NULL AND region <> '\\N'
-                        ) AS originalTitleRegion,
-                        arg_min(
-                            NULLIF(language, '\\N'),
-                            TRY_CAST(ordering AS INTEGER)
-                        ) FILTER (
-                            WHERE language IS NOT NULL AND language <> '\\N'
-                        ) AS originalTitleLanguage
-                    FROM read_csv_auto('{akas_path}', delim='\\t')
-                    GROUP BY titleId
-                )
                 SELECT
                     b.tconst,
                     COALESCE(b.primaryTitle, '\\N') AS primaryTitle,
@@ -90,14 +70,10 @@ def create_dataset(basics_file, ratings_file, akas_file, parquet_file):
                     COALESCE(b.genres, '\\N') AS genres,
                     b.isAdult,
                     COALESCE(r.averageRating::VARCHAR, '\\N') AS averageRating,
-                    COALESCE(r.numVotes::VARCHAR, '\\N') AS numVotes,
-                    COALESCE(a.originalTitleRegion, '\\N') AS originalTitleRegion,
-                    COALESCE(a.originalTitleLanguage, '\\N') AS originalTitleLanguage
+                    COALESCE(r.numVotes::VARCHAR, '\\N') AS numVotes
                 FROM read_csv_auto('{basics_path}', delim='\\t') b
                 LEFT JOIN read_csv_auto('{ratings_path}', delim='\\t') r
                     USING (tconst)
-                LEFT JOIN aka_metadata a
-                    ON a.titleId = b.tconst
                 WHERE b.titleType IN ('movie', 'tvMovie', 'tvSeries', 'tvMiniSeries')
             ) TO '{parquet_path}' (FORMAT PARQUET);
             """
@@ -124,8 +100,8 @@ def create_dataset(basics_file, ratings_file, akas_file, parquet_file):
             ).fetchall()
         }
         required = {
-            "tconst", "primaryTitle", "genres", "averageRating", "numVotes",
-            "originalTitleRegion", "originalTitleLanguage",
+            "tconst", "primaryTitle", "originalTitle", "titleType",
+            "startYear", "runtimeMinutes", "genres", "averageRating", "numVotes",
         }
         missing = required - columns
         if missing:
@@ -134,36 +110,12 @@ def create_dataset(basics_file, ratings_file, akas_file, parquet_file):
                 + ", ".join(sorted(missing))
             )
 
-        region_count, language_count = con.execute(
-            f"""
-            SELECT
-                COUNT(*) FILTER (
-                    WHERE originalTitleRegion IS NOT NULL
-                      AND originalTitleRegion <> '\\N'
-                ),
-                COUNT(*) FILTER (
-                    WHERE originalTitleLanguage IS NOT NULL
-                      AND originalTitleLanguage <> '\\N'
-                )
-            FROM {parquet_ref}
-            """
-        ).fetchone()
-
-        if region_count == 0 and language_count == 0:
-            raise RuntimeError(
-                "Dataset validation failed: IMDb title.akas contains no usable "
-                "region or language metadata. Refusing to publish an empty "
-                "geographic/language dataset."
-            )
-
         size = Path(parquet_file).stat().st_size
         if size <= 0:
             raise RuntimeError("The generated Parquet file is empty.")
 
         print(
             f"Dataset validated: {row_count:,} titles, "
-            f"{region_count:,} with an original-title region, "
-            f"{language_count:,} with an original-title language, "
             f"{size / (1024 * 1024):.1f} MiB."
         )
         return row_count
@@ -184,18 +136,16 @@ def main():
         temp_path = Path(temp_dir)
         basics_file = temp_path / "title.basics.tsv.gz"
         ratings_file = temp_path / "title.ratings.tsv.gz"
-        akas_file = temp_path / "title.akas.tsv.gz"
         parquet_file = temp_path / "imdb_cache.parquet"
 
         session = build_session()
         try:
             download_file(session, BASICS_URL, basics_file)
             download_file(session, RATINGS_URL, ratings_file)
-            download_file(session, AKAS_URL, akas_file)
         finally:
             session.close()
 
-        create_dataset(basics_file, ratings_file, akas_file, parquet_file)
+        create_dataset(basics_file, ratings_file, parquet_file)
 
         print(f"Uploading validated dataset to Hugging Face repo: {repo_id}...")
         try:
