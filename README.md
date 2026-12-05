@@ -32,7 +32,7 @@ Only title IDs are imported. The CSV is transmitted to the Streamlit app server 
 
 ## How Discovery works
 
-Discovery first applies all active filters, including watched-title exclusions. It then draws a bounded random candidate sample: at least 1,000 titles and at most 20,000, scaled to the requested batch size. Popularity and rating quartiles are calculated over this candidate sample, not the entire eligible database. A greedy selector then chooses titles that help fill underrepresented categories across four dimensions:
+Discovery first applies all active filters, including watched-title exclusions. It then draws a bounded random candidate sample: at least 1,000 titles and at most 10,000, scaled to the requested batch size. Popularity and rating quartiles are calculated over this candidate sample, not the entire eligible database. A greedy selector then chooses titles that help fill underrepresented categories across four dimensions:
 
 - IMDb vote-count quartile, from fewer votes to more votes.
 - IMDb rating quartile, from lower to higher ratings.
