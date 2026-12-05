@@ -50,7 +50,7 @@ Country and language labels are not shown or used for Discovery. IMDb's `title.a
 The weekly GitHub Actions workflow runs `scripts/update_imdb.py`. Configure these repository secrets:
 
 - `HF_TOKEN`: a Hugging Face token with permission to write to the dataset repository.
-- `HF_REPO_ID`: the target dataset repository ID, for example `Avrozavr/Imdb`.
+- `HF_REPO_ID`: the target dataset repository ID, in the format `<your-username>/<dataset-name>`.
 
 The updater downloads IMDb's `title.basics` and `title.ratings` files with retries and timeouts, builds a temporary Parquet file, validates the schema and unique title IDs, and only then uploads it. A failed download or validation does not publish a partial dataset. The **Weekly IMDb Dataset Update** workflow can also be run manually from GitHub Actions.
 
