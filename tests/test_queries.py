@@ -38,13 +38,13 @@ class QueryTests(unittest.TestCase):
         self.con.close()
 
     def test_random_mode_returns_requested_number_of_unique_picks(self):
-        sql = build_selection_query("1=1", "Keep them Random", 3)
+        sql = build_selection_query("1=1", "Keep them Random")
         rows = self.con.execute(sql, [3]).fetchall()
         self.assertEqual(len(rows), 3)
         self.assertEqual(len({row[0] for row in rows}), 3)
 
     def test_sorted_results_are_a_sorted_random_batch(self):
-        sql = build_selection_query("1=1", "Votes (Most Popular)", 4)
+        sql = build_selection_query("1=1", "Votes (Most Popular)")
         rows = self.con.execute(sql, [4]).fetchall()
         votes = [int(row[7]) for row in rows]
         self.assertEqual(len(rows), 4)
